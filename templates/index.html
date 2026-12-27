@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Web Benchmark Menara Hanoi (Flask)</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { max-width: 960px; margin: 24px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; }
+    input { width: 95px; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; }
+    button { padding: 8px 14px; border: none; border-radius: 6px; font-weight: 600; cursor: pointer; }
+    #runBtn { background: #1d4ed8; color: #fff; }
+    #csvBtn { background: #0f766e; color: #fff; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { border: 1px solid #e2e8f0; padding: 8px; text-align: right; }
+    th { background: #f1f5f9; text-align: center; }
+    td:first-child, td:last-child { text-align: center; }
+    #status { margin-top: 8px; font-size: 0.85rem; color: #1d4ed8; }
+  </style>
+</head>
+<body>
+  <h2>Benchmark Menara Hanoi — Rekursif vs. Iteratif (Python Backend)</h2>
+  <div class="card">
+    <div class="row">
+      <label>n Awal <input type="number" id="nStart" min="1" max="22" value="1" /></label>
+      <label>n Akhir <input type="number" id="nEnd" min="1" max="22" value="16" /></label>
+      <label>Ulangan <input type="number" id="runs" min="1" max="15" value="3" /></label>
+      <button id="runBtn">Jalankan</button>
+      <button id="csvBtn" disabled>Unduh CSV</button>
+    </div>
+    <div id="status"></div>
+  </div>
+
+  <div class="card">
+    <canvas id="benchChart" height="105"></canvas>
+  </div>
+
+  <div class="card">
+    <table>
+      <thead>
+        <tr>
+          <th>n</th>
+          <th>Langkah (2ⁿ − 1)</th>
+          <th>Rekursif (ms)</th>
+          <th>Iteratif (ms)</th>
+          <th>Kedalaman / Stack</th>
+          <th>Lebih Cepat</th>
+        </tr>
+      </thead>
+      <tbody id="tbody">
+        <tr><td colspan="6" style="text-align:center;color:#64748b;">Belum ada hasil.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <script>
+    let latestRows = [];
+    let chart = null;
+
+    const runBtn = document.getElementById("runBtn");
+    const csvBtn = document.getElementById("csvBtn");
+    const statusEl = document.getElementById("status");
+    const tbody = document.getElementById("tbody");
+
+    runBtn.addEventListener("click", async () => {
+      const payload = {
+        n_start: Number(document.getElementById("nStart").value || 1),
+        n_end: Number(document.getElementById("nEnd").value || 16),
+        runs: Number(document.getElementById("runs").value || 3)
+      };
+
+      runBtn.disabled = true;
+      csvBtn.disabled = true;
+      statusEl.textContent = "Menghitung di backend Python...";
+
+      try {
+        const res = await fetch("/api/benchmark", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        latestRows = data.rows || [];
+        renderTable(latestRows);
+        renderChart(latestRows);
+        statusEl.textContent = `Selesai (${latestRows.length} skenario n).`;
+        csvBtn.disabled = latestRows.length === 0;
+      } catch (err) {
+        statusEl.textContent = "Gagal menjalankan benchmark.";
+      } finally {
+        runBtn.disabled = false;
+      }
+    });
+
+    csvBtn.addEventListener("click", async () => {
+      const res = await fetch("/api/export.csv", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rows: latestRows })
+      });
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "hasil_benchmark_hanoi.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    function renderTable(rows) {
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;">Tidak ada data.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(r => `
+        <tr>
+          <td>${r.n}</td>
+          <td>${r.steps.toLocaleString("id-ID")}</td>
+          <td>${r.rec_ms.toFixed(4)}</td>
+          <td>${r.iter_ms.toFixed(4)}</td>
+          <td>rec: ${r.rec_depth} / iter: ${r.iter_stack}</td>
+          <td>${r.faster}</td>
+        </tr>
+      `).join("");
+    }
+
+    function renderChart(rows) {
+      const ctx = document.getElementById("benchChart").getContext("2d");
+      if (chart) chart.destroy();
+      chart = new Chart(ctx, {
+        type: "line",
+        data: {
+          labels: rows.map(r => `n=${r.n}`),
+          datasets: [
+            { label: "Rekursif (ms)", data: rows.map(r => r.rec_ms), borderColor: "#dc2626", tension: 0.2 },
+            { label: "Iteratif (ms)", data: rows.map(r => r.iter_ms), borderColor: "#1d4ed8", tension: 0.2 }
+          ]
+        },
+        options: {
+          responsive: true,
+          scales: {
+            y: { beginAtZero: true, title: { display: true, text: "Waktu (ms)" } },
+            x: { title: { display: true, text: "Jumlah Cakram (n)" } }
+          }
+        }
+      });
+    }
+  </script>
+</body>
+</html>
